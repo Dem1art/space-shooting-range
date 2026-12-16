@@ -186,7 +186,8 @@ class Camera:
               +90° — строго вверх, -89° — почти строго вниз.
 
     Соглашение об углах (правая система, Y вверх, старт взгляда вдоль -Z):
-      yaw   растёт при повороте ВЛЕВО  (как у glRotatef(+yaw, 0,1,0));
+      матрица вида V = Rx(-pitch) @ Ry(-yaw) (см. apply());
+      yaw   растёт при повороте ВПРАВО (в мир это Ry(-yaw), т.е. вправо экрана);
       pitch растёт при повороте ВВЕРХ.
 
     Управление НЕ инвертировано:
@@ -204,9 +205,12 @@ class Camera:
     def look(self, dx, dy):
         """Самый главный метод управления: смещение мыши -> новые углы камеры.
 
-        dx > 0 (мышь вправо)  -> yaw уменьшается -> поворот вправо;
-        dy < 0 (мышь вверх)   -> pitch растёт    -> поворот вверх.
-        Никаких скрытых знаков где-либо ещё — вся логика здесь.
+        Математика (правосторонние вращения, взгляд стартует вдоль -Z):
+          мышь вправо  (dx>0) -> yaw уменьшается -> мир на экране уходит
+                                ВЛЕВО (проверено умножением матриц);
+          мышь вверх   (dy<0) -> pitch растёт    -> мир уходит ВНИЗ.
+        Знаки подобраны так, чтобы движение мыши СОВПАДАЛО с направлением
+        взгляда без какой-либо инверсии. Вся логика только здесь.
         """
         self.yaw = (self.yaw - dx * SENSITIVITY) % 360.0
         self.pitch = clamp(self.pitch - dy * SENSITIVITY, PITCH_MIN, PITCH_MAX)
@@ -217,31 +221,47 @@ class Camera:
         """Фактический тангаж вместе с отдачей (ограничен тем же диапазоном)."""
         return clamp(self.pitch + self.recoil, PITCH_MIN, PITCH_MAX)
 
-    def forward(self):
-        """Единичный вектор направления взгляда.
+    def view_basis(self):
+        """Базис камеры КАК СТОЛБЦЫ МАТРИЦЫ ВИДА V — единый источник истины.
 
-        ВЫВЕДЕН из матрицы вида V = Rx(-pitch) @ Ry(-yaw) (см. apply()):
-        forward = V * (0,0,-1). Поэтому пули летят РОВНО туда, куда смотрит
-        экран — рассинхрон прицела и графики невозможен.
-        yaw=0, pitch=0 -> (0,0,-1); yaw=+90 -> (-1,0,0) (влево);
-        pitch=+90 -> (0,+1,0) строго в зенит.
+        Матрица вида строится в apply(): V = Rx(-pitch) @ Ry(-yaw).
+        Для ортогональной матрицы её СТОЛБЕЦ i равен образу базисного вектора
+        e_i: V*e1 = (1,0,0) — мировой вектор «вправо» на экране,
+             V*e2 = (0,1,0) — мировой «вверх»,
+             V*e3 = (0,0,1); наш взгляд = -(V*e3).
+
+        Forward/right/up взяты напрямую из этих столбцов, поэтому
+        физика снарядов математически совпадает с тем, что рисует OpenGL.
+        Никаких независимых тригонометрических формул, которые могли бы
+        разойтись со знаками матрицы вида (это и была причина промахов).
+
+        Проверка знаков: yaw=0,pitch=0 -> fwd=(0,0,-1), right=(1,0,0);
+        поворот мыши ВПРАВО увеличивает yaw -> fwd уходит к (+1,0,0) (вправо).
         """
         ry = math.radians(self.yaw)
         rp = math.radians(self.pitch_eff)
+        cy, sy = math.cos(ry), math.sin(ry)
         cp, sp = math.cos(rp), math.sin(rp)
-        return Vec(math.sin(ry) * cp, sp, -math.cos(ry) * cp)  # == V*(0,0,-1)
+        # Прямое перемножение V = Rx(-pitch) @ Ry(-yaw) (тот же порядок, что в apply()):
+        #            |  cy        sy*sp    -sy*cp |
+        #   V  =     |  0         cp       sp     |
+        #            |  sy       -cy*sp     cy*cp |
+        fwd = Vec(sy * cp, -sp, -cy * cp)   # взгляд   = -(V*e3)
+        rgt = Vec(cy, 0.0, sy)              # вправо  = +(V*e1)
+        upv = Vec(sy * sp, cp, -cy * sp)    # вверх   = +(V*e2)
+        return fwd, rgt, upv
+
+    def forward(self):
+        """Единичный вектор взгляда (совпадает с лучом из центра перекрестия)."""
+        return self.view_basis()[0]
 
     def right(self):
-        """Единичный вектор «вправо» системы камеры: right = V * (1,0,0)."""
-        ry = math.radians(self.yaw)
-        return Vec(math.cos(ry), 0.0, math.sin(ry))
+        """Единичный вектор «вправо» системы камеры."""
+        return self.view_basis()[1]
 
     def up(self):
-        """Единичный вектор «вверх» системы камеры: up = V * (0,1,0)."""
-        ry = math.radians(self.yaw)
-        rp = math.radians(self.pitch_eff)
-        cp, sp = math.cos(rp), math.sin(rp)
-        return Vec(math.cos(ry) * sp, cp, math.sin(ry) * sp)
+        """Единичный вектор «вверх» системы камеры."""
+        return self.view_basis()[2]
 
     # совместимость со старым кодом
     def look_direction(self):
@@ -687,7 +707,13 @@ class Player:
     def update(self, dt):
         for w in self.weapons.values():
             w.update(dt)
-        self.camera.recoil = max(0.0, self.camera.recoil - dt * 14.0)
+        # Отдача «уезжает» ВНИЗ: выстрел подбрасывает прицел вверх (pitch+),
+        # и он возвращается вниз. Это смещает центр экрана ВМЕСТЕ с картинкой —
+        # никакого рассинхрона между тем, куда наведён крест, и куда летит снаряд.
+        if self.camera.recoil > 0.0:
+            drop = min(self.camera.recoil, dt * 14.0)
+            self.camera.pitch = clamp(self.camera.pitch - drop, PITCH_MIN, PITCH_MAX)
+            self.camera.recoil -= drop
         self.muzzle_flash = max(0.0, self.muzzle_flash - dt * 10.0)
         self.hurt_flash = max(0.0, self.hurt_flash - dt * 1.6)
 
@@ -962,13 +988,18 @@ def draw_floor():
     glEnable(GL_LIGHTING)
 
 
-def draw_platform():
-    """Пьедестал турели под игроком."""
+def draw_platform(yaw):
+    """Пьедестал турели под игроком.
+
+    Ствол модели оружия закреплён на пьедестале, поэтому верхняя площадка
+    поворачивается ВМЕСТЕ с камерой (тот же yaw) — визуально турель и обзор
+    вращаются синхронно и в одну сторону."""
     glPushMatrix()
     glTranslatef(0, 0.25, 0)
     set_material((0.25, 0.30, 0.45))
-    draw_box((3.4, 0.5, 3.4))
+    draw_box((3.4, 0.5, 3.4))                 # основание — неподвижно
     glTranslatef(0, 0.35, 0)
+    glRotatef(yaw, 0, 1, 0)                   # голова турели — синхронно с камерой
     set_material((0.15, 0.7, 0.9), emissive=0.35)
     draw_box((2.4, 0.2, 2.4))
     glPopMatrix()
@@ -1547,15 +1578,17 @@ class Game:
         #      «ствола») и летит вдоль этого направления.
         # Значит траектория снаряда на экране совпадает с лучом, выходящим
         # из центра перекрестия — попасть можно точно туда, куда наведён крест.
-        aim = cam.forward()
-        origin = Vec(cam.pos)          # точка старта = позиция камеры
+        aim = cam.forward()             # луч из ЦЕНТРА перекрестия (столбцы V!)
+        origin = Vec(cam.pos)           # точка старта = позиция камеры
         w.on_fire()
         p.muzzle_flash = 1.0
         cam.recoil = min(7.0, cam.recoil + (5.0 if w.projectile == "rocket" else 1.8))
 
-        for _ in range(w.pellets):
-            # Разброс внутри конуса spread_deg вокруг точного направления прицела
-            d = self.spread_dir(aim, w.spread_deg)
+        for i in range(w.pellets):
+            # Разброс: снаряд №0 летит СТРОГО в точку перекрестия (без разброса),
+            # остальные дробинки — симметричным веером вокруг этого луча.
+            spread = 0.0 if i == 0 else w.spread_deg
+            d = self.spread_dir(aim, spread)
             if w.projectile == "rocket":
                 # Ракета — медленный физический снаряд: летит по направлению
                 # прицела от глаза камеры, взрывается по площади при касании.
@@ -1760,7 +1793,7 @@ class Game:
 
         draw_stars()
         draw_floor()
-        draw_platform()
+        draw_platform(self.player.camera.yaw)   # голова турели — синхронно с камерой
 
         # сортировка врагов от дальних к ближним — корректное смешивание эмиссии
         eye = Vec(self.player.camera.pos)
