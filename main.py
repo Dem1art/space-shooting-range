@@ -186,10 +186,19 @@ class Camera:
         return Vec(math.sin(ry) * cp, sp, math.cos(ry) * cp)
 
     def apply(self):
-        """Устанавливает MODELVIEW так, чтобы мир рисовался «из глаз» камеры."""
+        """Устанавливает MODELVIEW так, чтобы мир рисовался «из глаз» камеры.
+
+        Матрица вида — ОБРАТНАЯ к трансформации камеры. Камера мира:
+        сначала рыскание Ry(yaw), затем тангаж Rx(pitch) (порядок как в
+        look_direction(), с которым летят пули). Обратная:
+        V = Rx(-pitch) @ Ry(-yaw). В OpenGL каждый вызов домножает матрицу
+        СПРАВА (M = M @ R), поэтому вызовы идут в порядке применения:
+        сначала Y(-yaw), затем X(-pitch). Итог: мышь вниз => взгляд вниз,
+        мышь вправо => взгляд вправо (НЕинвертированное управление).
+        """
         glTranslatef(-self.pos[0], -self.pos[1], -self.pos[2])
-        glRotatef(self.pitch + self.recoil, 1.0, 0.0, 0.0)
-        glRotatef(self.yaw, 0.0, 1.0, 0.0)
+        glRotatef(-self.yaw, 0.0, 1.0, 0.0)
+        glRotatef(-(self.pitch + self.recoil), 1.0, 0.0, 0.0)
 
 
 # ======================================================================================
@@ -870,8 +879,11 @@ def draw_gun(player, time_now):
     (после glLoadIdentity применяются те же углы, что и у камеры)."""
     w = player.weapon
     cam = player.camera
-    glRotatef(cam.yaw, 0, 1, 0)          # поворот модели синхронно с камерой
-    glRotatef(cam.pitch + cam.recoil, 1, 0, 0)
+    # Модель оружия — часть вида «из глаз»: РОВНО те же вызовы и в том же
+    # порядке, что и Camera.apply() (сначала -yaw, затем -pitch). Любое
+    # расхождение порядка или знака рассинхронизирует турель с камерой.
+    glRotatef(-cam.yaw, 0, 1, 0)                       # синхронно с камерой
+    glRotatef(-(cam.pitch + cam.recoil), 1, 0, 0)
     sway = math.sin(time_now * 1.6) * 0.008          # лёгкая «дыхательная» покачка
     bob = math.cos(time_now * 2.3) * 0.006
     kick = 0.10 * player.muzzle_flash                 # отдача модели
@@ -979,8 +991,11 @@ def _draw_healthbar(e):
     glPushMatrix()
     glTranslatef(e.pos.x, e.pos.y + e.radius + 0.9, e.pos.z)
     cam = GAME.player.camera
-    glRotatef(cam.yaw, 0, 1, 0)      # разворот к камере (упрощённый billboard по yaw)
-    glRotatef(-(cam.pitch + cam.recoil), 1, 0, 0)
+    # Billboard: компенсируем поворот вида V = Rx(pitch)@Ry(yaw) (после translate мира).
+    # Обратная матрица V^-1 = Ry(-yaw)@Rx(pitch): вызовы в порядке применения —
+    # сначала Y(-yaw), затем X(+pitch).
+    glRotatef(-cam.yaw, 0, 1, 0)                       # снимаем рыскание
+    glRotatef(cam.pitch + cam.recoil, 1, 0, 0)         # снимаем тангаж
     wdt = 2.2 if not isinstance(e, Boss) else 5.0
     frac = clamp(e.hp / e.max_hp, 0.0, 1.0)
     glColor3f(0.08, 0.08, 0.12)
