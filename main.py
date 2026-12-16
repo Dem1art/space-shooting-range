@@ -1563,10 +1563,11 @@ class Game:
             elif ev.type == pygame.MOUSEMOTION and self.state == "play":
                 dx, dy = ev.rel
                 cam = self.player.camera
-                # Стандартное неинвертированное управление FPS:
-                # мышь вправо -> взгляд вправо, мышь вверх -> взгляд вверх
+                # Стандартное НЕинвертированное управление FPS:
+                # мышь вправо -> взгляд вправо, мышь ВВЕРХ -> взгляд ВВЕРХ.
+                # (в модели камеры pitch растёт вниз, поэтому dy вычитается)
                 cam.yaw = (cam.yaw + dx * SENSITIVITY) % 360.0     # 360° без ограничения
-                cam.pitch = clamp(cam.pitch + dy * SENSITIVITY, -85.0, 85.0)
+                cam.pitch = clamp(cam.pitch - dy * SENSITIVITY, -85.0, 85.0)
         return True
 
     # ------------------------------------------------------------------ рендер 3D
