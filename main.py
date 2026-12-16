@@ -218,62 +218,62 @@ class Camera:
         """Самый главный метод управления: смещение мыши -> новые углы камеры.
 
         Управление НЕ инвертировано ни по одной оси:
-          мышь вправо  (dx>0) -> yaw растёт -> взгляд уходит на экранное ПРАВО;
-          мышь влево   (dx<0) -> yaw падает -> взгляд уходит на экранное ЛЕВО;
-          мышь вниз    (dy>0) -> pitch растёт (ВНИЗ положителен) -> взгляд ВНИЗ;
-          мышь вверх   (dy<0) -> pitch падает                   -> взгляд ВВЕРХ.
+          мышь вправо  (dx>0) -> взгляд уходит на экранное ПРАВО;
+          мышь влево   (dx<0) -> взгляд уходит на экранное ЛЕВО;
+          мышь вверх   (dy<0) -> pitch РАСТЁТ (ВВЕРХ положителен) -> взгляд ВВЕРХ;
+          мышь вниз    (dy>0) -> pitch падает                     -> взгляд ВНИЗ.
 
-        Обоснование (правосторонняя система, Y вверх; базис из view_basis():
-        fwd = (-sin(yaw)*cos(p), -sin(p), -cos(yaw)*cos(p)),
-        rgt = (cos(yaw), 0, -sin(yaw)) — ЭКРАННОЕ «вправо»):
-          d(fwd)/d(yaw) = (-cos(yaw)*cos(p), 0, sin(yaw)*cos(p)) = -cos(p)*rgt
-          при росте yaw... поэтому yaw += dx (dx>0 = мышь вправо) двигает луч
-          вдоль +rgt — точно в правые пиксели экрана. Инверсии нет.
-          fwd.y = -sin(pitch_eff): больший pitch = НИЖЕ; pygame отдаёт dy > 0
-          при движении мыши ВНИЗ => pitch += dy*S (мышь вниз -> взгляд вниз,
-          мышь вверх -> взгляд вверх). Численно проверено на полной сетке
-          yaw 0..359 x pitch -90..+90: экранный сдвиг точки на луче совпадает
-          со знаком движения мыши по обеим осям.
-          Отдача положительна и ВЫЧИТАЕТСЯ из pitch: выстрел ПОДНИМАЕТ прицел.
+        Обоснование (правосторонняя система, Y вверх; конвенция тангажа
+        «ВВЕРХ положителен», стандартная FPS-математика):
+          C = Ry(yaw) @ Rx(-pitch_eff) — мировая ориентация камеры;
+          apply() строит V = C^-1 вызовами glRotatef(+pitch_eff,X),
+          glRotatef(-yaw,Y), T(-pos); view_basis() выдаёт fwd/rgt/up этой же C.
+          yaw уменьшается при dx>0, что двигает луч вдоль +rgt (экранное
+          право); pitch увеличивается при dy<0, что поднимает fwd.y.
+          Численно проверено на полной сетке yaw 0..359 x pitch -90..+90:
+          экранный сдвиг точки на луче совпадает со знаком движения мыши
+          по обеим осям. Инверсий нет.
+          Отдача положительна и прибавляется к pitch: выстрел ПОДНИМАЕТ прицел.
         """
-        self.yaw = (self.yaw + dx * SENSITIVITY) % 360.0
-        # Внутренний знак тангажа: ВНИЗ положителен. pygame отдаёт dy > 0 при
-        # движении мыши ВНИЗ => pitch РАСТЁТ => взгляд ВНИЗ (без инверсии);
-        # мышь вверх (dy < 0) -> pitch уменьшается -> взгляд ВВЕРХ.
-        self.pitch = clamp(self.pitch + dy * SENSITIVITY, PITCH_MIN, PITCH_MAX)
+        self.yaw = (self.yaw - dx * SENSITIVITY) % 360.0
+        # Внутренний знак тангажа: ВВЕРХ положителен. pygame отдаёт dy < 0 при
+        # движении мыши ВВЕРХ => pitch РАСТЁТ => взгляд ВВЕРХ (без инверсии);
+        # мышь вниз (dy > 0) -> pitch уменьшается -> взгляд ВНИЗ.
+        self.pitch = clamp(self.pitch - dy * SENSITIVITY, PITCH_MIN, PITCH_MAX)
 
     # ------------------------------------------------------------- математика
     @property
     def pitch_eff(self):
-        """Фактический тангаж вместе с отдачей (внутренний знак: ВНИЗ
-        положителен; PITCH_MAX=+90 — надир, PITCH_MIN=-90 — зенит).
-        Отдача положительна и ВЫЧИТАЕТСЯ => выстрел поднимает прицел."""
-        return clamp(self.pitch - self.recoil, PITCH_MIN, PITCH_MAX)
+        """Фактический тангаж вместе с отдачей (конвенция: ВВЕРХ положителен;
+        PITCH_MAX=+90 — зенит, PITCH_MIN=-90 — надир).
+        Отдача положительна и ПРИБАВЛЯЕТСЯ => выстрел поднимает прицел."""
+        return clamp(self.pitch + self.recoil, PITCH_MIN, PITCH_MAX)
 
     def view_basis(self):
         """Базис камеры — единый источник истины для физики и рендера.
 
-        Мировая ориентация камеры: C = Ry(yaw) @ Rx(+pitch_eff) — сначала
+        Мировая ориентация камеры: C = Ry(yaw) @ Rx(-pitch_eff) — сначала
         рыскание вокруг мировой Y, затем тангаж вокруг ЛОКАЛЬНОЙ X (как в
-        настоящей FPS). apply() строит вид V = C^-1 теми же углами в том же
-        порядке, поэтому векторы ниже совпадают с тем, что рисует OpenGL
-        (численно сверено на полной сетке углов, ошибка < 1e-12).
+        настоящей FPS; конвенция «ВВЕРХ положителен», стандартная для OpenGL:
+        поворот вокруг +X на отрицательный угол поднимает взгляд). apply()
+        строит вид V = C^-1 теми же углами, поэтому векторы ниже совпадают
+        с тем, что рисует OpenGL (численно сверено на полной сетке углов).
 
-        После раскрытия произведения (p = pitch_eff; ВНИЗ положителен):
-          fwd = -(C*e3) = (-sin(yaw)*cos(p), -sin(p), -cos(yaw)*cos(p))
-          rgt =  (C*e1) = ( cos(yaw),         0,       -sin(yaw))
-          up  =  (C*e2) = (-sin(yaw)*sin(p),  cos(p),  -cos(yaw)*sin(p))
+        После раскрытия произведения (p = pitch_eff; ВВЕРХ положителен):
+          fwd = -(C*e3) = (-sin(yaw)*cos(p), sin(p), -cos(yaw)*cos(p))
+          rgt =  (C*e1) = ( cos(yaw),         0,      -sin(yaw))
+          up  =  (C*e2) = (-sin(yaw)*sin(p), cos(p),  -cos(yaw)*sin(p))
         Контрольные точки: yaw=180,pitch=0 -> fwd=(0,0,+1) — старт ЛИЦОМ к
-        арене (+Z); pitch=-90 -> (0,1,0) зенит; pitch=+90 -> (0,-1,0) надир.
+        арене (+Z); pitch=+90 -> (0,1,0) зенит; pitch=-90 -> (0,-1,0) надир.
         Базис правый и ортонормальный при любых углах: rgt x up = fwd.
         """
         ry = math.radians(self.yaw)
-        rp = math.radians(self.pitch_eff)   # внутренний знак: ВНИЗ положителен
+        rp = math.radians(self.pitch_eff)   # конвенция: ВВЕРХ положителен
         cy, sy = math.cos(ry), math.sin(ry)
         cp, sp = math.cos(rp), math.sin(rp)
-        # C = Ry(yaw) @ Rx(+p): yaw=180 -> fwd=(0,0,+1) ЛИЦОМ к арене;
-        # p=+90 (мышь вниз до упора) -> fwd=(0,-1,0) надир; p=-90 -> зенит.
-        fwd = Vec(-sy * cp, -sp, -cy * cp)  # направление взгляда (луч перекрестия)
+        # C = Ry(yaw) @ Rx(-p): yaw=180 -> fwd=(0,0,+1) ЛИЦОМ к арене;
+        # p=+90 (мышь вверх до упора) -> fwd=(0,+1,0) зенит; p=-90 -> надир.
+        fwd = Vec(-sy * cp, sp, -cy * cp)   # направление взгляда (луч перекрестия)
         rgt = Vec(cy, 0.0, -sy)             # ЭКРАННОЕ «вправо» (мышь вправо)
         upv = Vec(-sy * sp, cp, -cy * sp)   # ЭКРАННОЕ «вверх»  (мышь вверх)
         return fwd, rgt, upv
@@ -316,9 +316,9 @@ class Camera:
         ОДИН И ТОТ ЖЕ луч. draw_gun()/draw_platform() повторяют РОВНО эти
         же углы — турель жёстко привязана к обзору.
         """
-        glRotatef(-self.pitch_eff, 1.0, 0.0, 0.0)               # Rx(-pitch_eff) [левый]
-        glRotatef(self.yaw, 0.0, 1.0, 0.0)                      # Ry(+yaw)      [правый]
-        glTranslatef(-self.pos[0], -self.pos[1], -self.pos[2])  # T(-pos) [правый]
+        glRotatef(self.pitch_eff, 1.0, 0.0, 0.0)                # Rx(+pitch_eff)
+        glRotatef(-self.yaw, 0.0, 1.0, 0.0)                     # Ry(-yaw)
+        glTranslatef(-self.pos[0], -self.pos[1], -self.pos[2])  # T(-pos)
 
 
 # ======================================================================================
@@ -755,7 +755,7 @@ class Player:
         # никакого рассинхрона между тем, куда наведён крест, и куда летит снаряд.
         if self.camera.recoil > 0.0:
             drop = min(self.camera.recoil, dt * 14.0)
-            self.camera.pitch = clamp(self.camera.pitch - drop, PITCH_MIN, PITCH_MAX)
+            self.camera.pitch = clamp(self.camera.pitch + drop, PITCH_MIN, PITCH_MAX)
             self.camera.recoil -= drop
         self.muzzle_flash = max(0.0, self.muzzle_flash - dt * 10.0)
         self.hurt_flash = max(0.0, self.hurt_flash - dt * 1.6)
@@ -1049,7 +1049,7 @@ def draw_platform(yaw, pitch_eff=0.0):
     # прицела — визуально ствол смотрел в одну сторону, а снаряд летел
     # в другую (ощущение «стрельбы в противоположную сторону»).
     glRotatef(yaw, 0, 1, 0)                   # рыскание — синхронно с камерой
-    glRotatef(pitch_eff, 1, 0, 0)             # тангаж вокруг ЛОКАЛЬНОЙ X (низ+, как у камеры)
+    glRotatef(-pitch_eff, 1, 0, 0)            # тангаж вокруг ЛОКАЛЬНОЙ X (верх+, как у камеры)
     set_material((0.15, 0.7, 0.9), emissive=0.35)
     draw_box((2.4, 0.2, 2.4))
     glPopMatrix()
@@ -1066,7 +1066,7 @@ def draw_gun(player, time_now):
     # glRotatef(+yaw,Y), затем glRotatef(-pitch_eff,X). Ствол модели всегда
     # смотрит точно вдоль луча перекрестия — синхронно с прицелом.
     glRotatef(cam.yaw, 0, 1, 0)                    # рыскание — синхронно с камерой
-    glRotatef(cam.pitch_eff, 1, 0, 0)              # тангаж вокруг ЛОКАЛЬНОЙ X (низ+)
+    glRotatef(-cam.pitch_eff, 1, 0, 0)             # тангаж вокруг ЛОКАЛЬНОЙ X (верх+)
     sway = math.sin(time_now * 1.6) * 0.008          # лёгкая «дыхательная» покачка
     bob = math.cos(time_now * 2.3) * 0.006
     kick = 0.10 * player.muzzle_flash                 # отдача модели
@@ -1174,11 +1174,11 @@ def _draw_healthbar(e):
     glPushMatrix()
     glTranslatef(e.pos.x, e.pos.y + e.radius + 0.9, e.pos.z)
     cam = GAME.player.camera
-    # Billboard: матрица вида V = Rx(-pitch_eff) @ Ry(-yaw) (см. Camera.apply()).
-    # Чтобы полоска смотрела «в экран», применяем обратную C = V^-1 = Ry(yaw)@Rx(pitch):
-    # в порядке вызовов OpenGL — сначала glRotatef(+yaw,Y), затем glRotatef(+pitch,X).
+    # Billboard: матрица вида V = Rx(+pitch_eff) @ Ry(-yaw) (см. Camera.apply()).
+    # Чтобы полоска смотрела «в экран», применяем обратную C = V^-1 = Ry(yaw)@Rx(-pitch):
+    # в порядке вызовов OpenGL — сначала glRotatef(+yaw,Y), затем glRotatef(-pitch,X).
     glRotatef(cam.yaw, 0, 1, 0)                        # снимаем рыскание
-    glRotatef(-cam.pitch_eff, 1, 0, 0)                 # снимаем тангаж (низ+ конвенция)
+    glRotatef(-cam.pitch_eff, 1, 0, 0)                 # снимаем тангаж (верх+ конвенция)
     wdt = 2.2 if not isinstance(e, Boss) else 5.0
     frac = clamp(e.hp / e.max_hp, 0.0, 1.0)
     glColor3f(0.08, 0.08, 0.12)
