@@ -154,10 +154,33 @@ class Vec:
         return self.scaled(1.0 / l)
 
 
+def ray_sphere_hit(o, d, c, r):
+    """Пересечение ЛУЧА (начало o, единичное направление d) со сферой (c, r).
+
+    Возвращает дистанцию t >= 0 до БЛИЖАЙШЕЙ точки входа или None.
+    Используется для мгновенного хитскана по центру экрана: пока снаряд
+    летит, игрок уже успевает увести прицел — поэтому попадание считается
+    отдельно, строго по линии перекрестия (см. Game.fire_hitscan)."""
+    oc = o.sub(c)
+    b = oc.dot(d)
+    cc = oc.dot(oc) - r * r
+    disc = b * b - cc
+    if disc < 0.0:
+        return None
+    sq = math.sqrt(disc)
+    t0 = -b - sq
+    if t0 >= 0.0:
+        return t0
+    t1 = -b + sq
+    if t1 >= 0.0:          # начало луча внутри сферы — считаем попаданием
+        return t1
+    return None
+
+
 def segment_sphere_hit(a, b, c, r):
     """Пересечение отрезка a->b со сферой (центр c, радиус r).
-    Возвращает параметр t в [0,1] или None. Нужно, чтобы быстрые пули
-    не «пролетали» сквозь врагов между кадрами."""
+    Возвращает параметр t в [0,1] или None. Нужно, чтобы медленные снаряды
+    (ракеты) и снаряды врагов не «пролетали» сквозь цели между кадрами."""
     ab = b.sub(a)
     ac = c.sub(a)
     len2 = ab.dot(ab)
@@ -346,7 +369,7 @@ class Bullet:
     Столкновения — сфера по траектории движения за кадр."""
 
     def __init__(self, pos, vel, damage, color, kind="bullet",
-                 splash=0.0, pierce=1, life=3.0, radius=0.22):
+                 splash=0.0, pierce=1, life=3.0, radius=0.22, hitscan=False):
         self.pos = Vec(pos)
         self.vel = Vec(vel)
         self.damage = damage
@@ -358,6 +381,7 @@ class Bullet:
         self.life = life
         self.radius = radius
         self.dead = False
+        self.hitscan = hitscan      # True: попадание уже засчитано лучом в центре экрана
         self.explode_at = None      # точка взрыва для ракет
         self.tail = Vec(pos)        # хвост трассы (для отрисовки лазера)
 
@@ -367,12 +391,20 @@ class Bullet:
             self.dead = True
             return
         prev = Vec(self.pos)
-        step = self.vel.scaled(dt)
-        self.pos = prev.add(step)
-        cur = Vec(self.pos)
+        self.pos = prev.add(self.vel.scaled(dt))
         self.tail = prev
 
-        # Проверка попаданий по отрезку prev->cur
+        # ХИТСКАН-снаряды (бластер/дробовик/лазер): попадания уже обработаны
+        # в момент выстрела строго по линии перекрестия — снаряд здесь только
+        # летит как трассер и гаснет, сталкиваясь с полом.
+        if self.hitscan:
+            if self.pos.y < 0.02:
+                self.dead = True
+            return
+
+        # МЕДЛЕННЫЕ снаряды (ракеты): обычная проверка по отрезку prev->cur
+        step = self.vel.scaled(dt)
+        cur = Vec(self.pos)
         for e in enemies:
             if not e.alive or e.id in self.hit_ids:
                 continue
@@ -381,15 +413,10 @@ class Bullet:
                 self.hit_ids.add(e.id)
                 self.pierce -= 1
                 impact = prev.add(step.scaled(t))
-                if self.kind == "rocket":
-                    # Ракета: помечаем точку взрыва, урон по площади нанесёт Game
-                    self.explode_at = impact.as_tuple()
-                    self.dead = True
-                    break
-                game.damage_enemy(e, self.damage, impact.as_tuple())
-                if self.pierce <= 0:
-                    self.dead = True
-                    break
+                # Ракета: помечаем точку взрыва, урон по площади нанесёт Game
+                self.explode_at = impact.as_tuple()
+                self.dead = True
+                break
 
         # Ракета может взорваться о пол
         if self.kind == "rocket" and self.pos.y < 0.2:
@@ -1469,22 +1496,60 @@ class Game:
             if w.ammo <= 0:
                 w.try_reload()
             return
+        # ВАЖНО: направление берём ДО добавления отдачи — пуля летит ровно
+        # туда, где в момент нажатия стоит перекрестие в центре экрана.
+        aim = p.camera.look_direction()
         w.on_fire()
         p.muzzle_flash = 1.0
         cam = p.camera
-        # ствол смещён вправо-вниз от глаз, но снаряды летят строго в центр прицела
-        fwd = cam.look_direction()
-        right = fwd.cross(Vec(0, 1, 0)).normalized()
-        down = right.cross(fwd).normalized()
-        muzzle = Vec(cam.pos).add(fwd.scaled(0.9)).add(right.scaled(0.35)).add(down.scaled(0.25))
         cam.recoil = min(7.0, cam.recoil + (5.0 if w.projectile == "rocket" else 1.8))
+
+        if w.projectile == "rocket":
+            # Ракета — медленный физический снаряд: летит из смещённого ствола,
+            # взрывается по площади при реальном столкновении (см. Bullet.update).
+            right = aim.cross(Vec(0, 1, 0)).normalized()
+            down = right.cross(aim).normalized()
+            muzzle = Vec(cam.pos).add(aim.scaled(0.9)).add(right.scaled(0.35)).add(down.scaled(0.25))
+            d = self.spread_dir(aim, w.spread_deg)
+            self.bullets.append(Bullet(
+                muzzle.as_tuple(), d.scaled(w.speed).as_tuple(), w.damage, w.color,
+                kind="rocket", splash=w.splash, pierce=w.pierce, life=4.0, radius=0.30))
+            return
+
+        # Бластер / дробовик / лазер — МГНОВЕННЫЙ ХИТСКАН строго по центру экрана.
+        # Попадание считается лучом перекрестия в кадр выстрела, поэтому его
+        # невозможно «сбить» ни движением мыши во время полёта, ни отдачей,
+        # ни скоростью снаряда. Трассеры остаются только для красоты.
         for _ in range(w.pellets):
-            d = self.spread_dir(fwd, w.spread_deg)
+            d = self.spread_dir(aim, w.spread_deg)   # spread_deg=0 -> точно в центр
+            self.fire_hitscan(d, w)
+            right = d.cross(Vec(0, 1, 0)).normalized()
+            down = right.cross(d).normalized()
+            muzzle = Vec(cam.pos).add(d.scaled(0.9)).add(right.scaled(0.35)).add(down.scaled(0.25))
             self.bullets.append(Bullet(
                 muzzle.as_tuple(), d.scaled(w.speed).as_tuple(), w.damage, w.color,
                 kind=w.projectile, splash=w.splash, pierce=w.pierce,
                 life=(0.9 if w.projectile == "laser" else 4.0),
-                radius=(0.30 if w.projectile == "rocket" else 0.16)))
+                radius=(0.30 if w.projectile == "rocket" else 0.16),
+                hitscan=True))
+
+    def fire_hitscan(self, direction, w):
+        """Мгновенный луч из глаза камеры вдоль центра экрана (direction).
+
+        Берём ВСЕ пересечения со сферами живых врагов, сортируем по дистанции
+        и наносим урон ближайшим `w.pierce` целям (лазер пробивает строй)."""
+        origin = Vec(self.player.camera.pos)
+        hits = []
+        for e in self.enemies:
+            if not e.alive:
+                continue
+            t = ray_sphere_hit(origin, direction, e.pos, e.radius)
+            if t is not None:
+                hits.append((t, e))
+        hits.sort(key=lambda h: h[0])
+        for t, e in hits[:max(1, w.pierce)]:
+            impact = origin.add(direction.scaled(t))
+            self.damage_enemy(e, w.damage, impact.as_tuple())
 
     # ------------------------------------------------------------------ выстрелы врагов
     def enemy_shoot(self, e, speed, damage, spread_deg=0.0):
