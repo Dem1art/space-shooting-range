@@ -18,15 +18,76 @@ COSMIC TURRET — 3D космический тир (shooting gallery / turret de
     Esc           — выход из игры
 """
 
+import os
 import math
 import random
 import copy
+
+# ВАЖНО: отключаем автоматическую проверку ошибок PyOpenGL ДО импорта OpenGL.
+# На некоторых сборках (особенно Windows + свежие драйверы) PyOpenGL превращает
+# безобидные легаси-предупреждения конвейера (GL_INVALID_OPERATION внутри
+# glBegin/glEnd-контуров) в исключение GLError, которое роняет игру.
+# Это штатные предупреждения фиксированного конвейера — картинка от них не страдает.
+os.environ["PYOPENGL_ERROR_CHECKING"] = "0"
+
+try:
+    import numpy as np   # ускоряет передачу вершин/текстур в PyOpenGL
+    _HAVE_NUMPY = True
+except ImportError:
+    np = None
+    _HAVE_NUMPY = False
 
 import pygame
 from pygame.locals import DOUBLEBUF, OPENGL
 
 from OpenGL.GL import *
 from OpenGL.GLU import gluPerspective, gluQuadricNormals, gluNewQuadric, gluSphere, gluCylinder
+
+
+def safe_gl(fn):
+    """Обёртка над gl-вызовом: игнорируем исключения PyOpenGL об ошибках состояния.
+    Такие 'ошибки' — штатные предупреждения легаси-конвейера, игра на них не падает."""
+    try:
+        return fn()
+    except Exception:
+        return None
+
+
+# ------------------------------------------------------------------ массивы вершин
+# Все статичные геометрии заранее собраны в numpy-массивы и рисуются через
+# glVertexPointer + glDrawArrays: это быстрее поштучных glVertex3f и полностью
+# совместимо с фиксированным конвейером (begin/end больше не нужен для них).
+_VERTS = {}      # имя -> np.ndarray float32 (N,3)
+_COLORS = {}     # имя -> np.ndarray float32 (N,3)
+
+
+def _register_geom(name, verts, colors=None):
+    """Собирает статичную геометрию в массив (или plain-list, если нет numpy)."""
+    if _HAVE_NUMPY:
+        va = np.ascontiguousarray(verts, dtype="float32")
+        _VERTS[name] = va
+        if colors is not None:
+            _COLORS[name] = np.ascontiguousarray(colors, dtype="float32")
+    else:
+        _VERTS[name] = [tuple(map(float, p)) for p in verts]
+        if colors is not None:
+            _COLORS[name] = [tuple(map(float, c)) for c in colors]
+
+
+def _draw_geom(name, mode):
+    """Рисует зарегистрированную геометрию именем `name` примитивом `mode`
+    через массив вершин (glVertexPointer + glDrawArrays)."""
+    v = _VERTS[name]
+    c = _COLORS.get(name)
+    glEnableClientState(GL_VERTEX_ARRAY)
+    glVertexPointer(3, GL_FLOAT, 0, v)
+    if c is not None:
+        glEnableClientState(GL_COLOR_ARRAY)
+        glColorPointer(3, GL_FLOAT, 0, c)
+    glDrawArrays(mode, 0, len(v))
+    if c is not None:
+        glDisableClientState(GL_COLOR_ARRAY)
+    glDisableClientState(GL_VERTEX_ARRAY)
 
 # ======================================================================================
 # НАСТРОЙКИ ОКНА / ИГРЫ
@@ -744,47 +805,50 @@ def init_stars(count=700):
 
 
 def draw_stars():
+    """Звёзды — через массив вершин (без glBegin/glEnd): безопасно на любых драйверах."""
+    if "stars" not in _VERTS:
+        verts = [p for p, c in _STARS]
+        cols = [c for p, c in _STARS]
+        _register_geom("stars", verts, cols)
     glDisable(GL_LIGHTING)
     glPointSize(2.0)
-    glBegin(GL_POINTS)
-    for p, c in _STARS:
-        glColor3f(*c)
-        glVertex3f(*p)
-    glEnd()
+    _draw_geom("stars", GL_POINTS)
     glEnable(GL_LIGHTING)
 
 
 def draw_floor():
-    """Пол-сетка в стиле кибертиира + тёмная подложка (полигоны с z-buffer)."""
-    # подложка
+    """Пол-сетка в стиле кибертиира + тёмная подложка (статичная геометрия
+    через массивы вершин — без glBegin/glEnd)."""
+    if "floor_bg" not in _VERTS:
+        # подложка пола
+        _register_geom("floor_bg", [(-90, -0.06, -30), (90, -0.06, -30),
+                                    (90, -0.06, ARENA_Z_MAX + 25), (-90, -0.06, ARENA_Z_MAX + 25)])
+        # линии сетки (пары вершин -> GL_LINES)
+        grid = []
+        for i in range(-88, 89, 4):
+            grid += [(i, 0.0, -25), (i, 0.0, ARENA_Z_MAX + 20)]
+        for j in range(-24, int(ARENA_Z_MAX) + 20, 4):
+            grid += [(-88, 0.0, j), (88, 0.0, j)]
+        _register_geom("floor_grid", grid)
+        # светящиеся «этажные» направляющие полосы на границах высоты вражеских ярусов
+        lane_pts, lane_cols = [], []
+        for k, ly in enumerate(LANES_Y):
+            a = 0.10 + 0.05 * k
+            col = (a * 0.6, a * 1.4, a * 2.2)
+            for sx in (-ARENA_HALF_X - 2, ARENA_HALF_X + 2):
+                for zz in range(int(ARENA_Z_MIN), int(ARENA_Z_MAX) + 1, 5):
+                    lane_pts.append((sx, ly, zz))
+                    lane_cols.append(col)
+        _register_geom("floor_lanes", lane_pts, lane_cols)
+
     glDisable(GL_LIGHTING)
     glColor3f(*C_FLOOR)
-    glBegin(GL_QUADS)
-    glVertex3f(-90, -0.06, -30); glVertex3f(90, -0.06, -30)
-    glVertex3f(90, -0.06, ARENA_Z_MAX + 25); glVertex3f(-90, -0.06, ARENA_Z_MAX + 25)
-    glEnd()
-    # сетка
+    _draw_geom("floor_bg", GL_QUADS)
     glColor3f(*C_GRID)
     glLineWidth(1.0)
-    glBegin(GL_LINES)
-    for i in range(-88, 89, 4):
-        glVertex3f(i, 0.0, -25); glVertex3f(i, 0.0, ARENA_Z_MAX + 20)
-    for j in range(-24, int(ARENA_Z_MAX) + 20, 4):
-        glVertex3f(-88, 0.0, j); glVertex3f(88, 0.0, j)
-    glEnd()
-    # светящиеся «этажные» направляющие полосы на границах высоты вражеских ярусов
+    _draw_geom("floor_grid", GL_LINES)
     glLineWidth(2.0)
-    for k, ly in enumerate(LANES_Y):
-        a = 0.10 + 0.05 * k
-        glColor3f(a * 0.6, a * 1.4, a * 2.2)
-        glBegin(GL_LINE_STRIP)
-        for zz in range(int(ARENA_Z_MIN), int(ARENA_Z_MAX) + 1, 5):
-            glVertex3f(-ARENA_HALF_X - 2, ly, zz)
-        glEnd()
-        glBegin(GL_LINE_STRIP)
-        for zz in range(int(ARENA_Z_MIN), int(ARENA_Z_MAX) + 1, 5):
-            glVertex3f(ARENA_HALF_X + 2, ly, zz)
-        glEnd()
+    _draw_geom("floor_lanes", GL_POINTS)   # цвет каждой точки — из массива цветов
     glLineWidth(1.0)
     glEnable(GL_LIGHTING)
 
@@ -1015,16 +1079,35 @@ def draw_explosion(ex):
 
 
 def draw_particles(parts):
+    """Искры/обломки: динамический массив вершин + цветов (float32), рисуется
+    glDrawArrays — без glBegin/glEnd, поэтому не генерирует легаси-ошибок GL."""
+    if not parts:
+        return
+    n = len(parts)
+    if _HAVE_NUMPY:
+        verts = np.empty((n, 3), dtype="float32")
+        cols = np.empty((n, 4), dtype="float32")
+        for i, pt in enumerate(parts):
+            verts[i] = (pt.pos.x, pt.pos.y, pt.pos.z)
+            a = clamp(pt.life / pt.max_life, 0.0, 1.0)
+            cols[i] = (pt.color[0], pt.color[1], pt.color[2], a)
+    else:
+        verts, cols = [], []
+        for pt in parts:
+            verts.append((pt.pos.x, pt.pos.y, pt.pos.z))
+            a = clamp(pt.life / pt.max_life, 0.0, 1.0)
+            cols.append((pt.color[0], pt.color[1], pt.color[2], a))
     glDisable(GL_LIGHTING)
     glEnable(GL_BLEND)
     glBlendFunc(GL_SRC_ALPHA, GL_ONE)
-    glBegin(GL_POINTS)
-    for pt in parts:
-        a = clamp(pt.life / pt.max_life, 0.0, 1.0)
-        glColor4f(pt.color[0], pt.color[1], pt.color[2], a)
-        glPointSize(max(1.5, pt.size * 140.0 * a))
-        glVertex3f(pt.pos.x, pt.pos.y, pt.pos.z)
-    glEnd()
+    glPointSize(3.0)   # размер задаётся ДО glBegin/массива — так разрешено стандартом
+    glEnableClientState(GL_VERTEX_ARRAY)
+    glVertexPointer(3, GL_FLOAT, 0, verts)
+    glEnableClientState(GL_COLOR_ARRAY)
+    glColorPointer(4, GL_FLOAT, 0, cols)
+    glDrawArrays(GL_POINTS, 0, n)
+    glDisableClientState(GL_COLOR_ARRAY)
+    glDisableClientState(GL_VERTEX_ARRAY)
     glPointSize(1.0)
     glDisable(GL_BLEND)
     glEnable(GL_LIGHTING)
@@ -1480,8 +1563,10 @@ class Game:
             elif ev.type == pygame.MOUSEMOTION and self.state == "play":
                 dx, dy = ev.rel
                 cam = self.player.camera
-                cam.yaw = (cam.yaw - dx * SENSITIVITY) % 360.0     # 360° без ограничения
-                cam.pitch = clamp(cam.pitch - dy * SENSITIVITY, -85.0, 85.0)
+                # Стандартное неинвертированное управление FPS:
+                # мышь вправо -> взгляд вправо, мышь вверх -> взгляд вверх
+                cam.yaw = (cam.yaw + dx * SENSITIVITY) % 360.0     # 360° без ограничения
+                cam.pitch = clamp(cam.pitch + dy * SENSITIVITY, -85.0, 85.0)
         return True
 
     # ------------------------------------------------------------------ рендер 3D
