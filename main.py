@@ -41,7 +41,7 @@ import pygame
 from pygame.locals import DOUBLEBUF, OPENGL
 
 from OpenGL.GL import *
-from OpenGL.GLU import gluPerspective, gluQuadricNormals, gluNewQuadric, gluSphere, gluCylinder
+from OpenGL.GLU import gluPerspective, gluQuadricNormals, gluNewQuadric, gluSphere
 
 
 def safe_gl(fn):
@@ -145,13 +145,26 @@ class Vec:
         else:
             self.x, self.y, self.z = float(a), float(y), float(z)
 
-    def add(self, o):      return Vec(self.x + o.x, self.y + o.y, self.z + o.z)
-    def sub(self, o):      return Vec(self.x - o.x, self.y - o.y, self.z - o.z)
-    def scaled(self, s):   return Vec(self.x * s, self.y * s, self.z * s)
-    def dot(self, o):      return self.x * o.x + self.y * o.y + self.z * o.z
-    def length(self):      return math.sqrt(self.dot(self))
-    def as_list(self):     return [self.x, self.y, self.z]
-    def as_tuple(self):    return (self.x, self.y, self.z)
+    def add(self, o):
+        return Vec(self.x + o.x, self.y + o.y, self.z + o.z)
+
+    def sub(self, o):
+        return Vec(self.x - o.x, self.y - o.y, self.z - o.z)
+
+    def scaled(self, s):
+        return Vec(self.x * s, self.y * s, self.z * s)
+
+    def dot(self, o):
+        return self.x * o.x + self.y * o.y + self.z * o.z
+
+    def length(self):
+        return math.sqrt(self.dot(self))
+
+    def as_list(self):
+        return [self.x, self.y, self.z]
+
+    def as_tuple(self):
+        return (self.x, self.y, self.z)
 
     def cross(self, o):
         return Vec(self.y * o.z - self.z * o.y,
@@ -945,7 +958,9 @@ def draw_octahedron(r=1.0):
         v = Vec(c).sub(Vec(a))
         n = u.cross(v).normalized()
         glNormal3f(n.x, n.y, n.z)
-        glVertex3f(*a); glVertex3f(*b); glVertex3f(*c)
+        glVertex3f(*a)
+        glVertex3f(*b)
+        glVertex3f(*c)
     glEnd()
 
 
@@ -1188,13 +1203,17 @@ def _draw_healthbar(e):
     frac = clamp(e.hp / e.max_hp, 0.0, 1.0)
     glColor3f(0.08, 0.08, 0.12)
     glBegin(GL_QUADS)
-    glVertex3f(-wdt / 2, 0, 0); glVertex3f(wdt / 2, 0, 0)
-    glVertex3f(wdt / 2, 0.25, 0); glVertex3f(-wdt / 2, 0.25, 0)
+    glVertex3f(-wdt / 2, 0, 0)
+    glVertex3f(wdt / 2, 0, 0)
+    glVertex3f(wdt / 2, 0.25, 0)
+    glVertex3f(-wdt / 2, 0.25, 0)
     glEnd()
     glColor3f(1.0 - frac, 0.2 + 0.7 * frac, 0.15)
     glBegin(GL_QUADS)
-    glVertex3f(-wdt / 2, 0, 0.01); glVertex3f(-wdt / 2 + wdt * frac, 0, 0.01)
-    glVertex3f(-wdt / 2 + wdt * frac, 0.25, 0.01); glVertex3f(-wdt / 2, 0.25, 0.01)
+    glVertex3f(-wdt / 2, 0, 0.01)
+    glVertex3f(-wdt / 2 + wdt * frac, 0, 0.01)
+    glVertex3f(-wdt / 2 + wdt * frac, 0.25, 0.01)
+    glVertex3f(-wdt / 2, 0.25, 0.01)
     glEnd()
     glPopMatrix()
     glEnable(GL_DEPTH_TEST)
@@ -1229,8 +1248,10 @@ def draw_bullet(b):
         glColor3f(0.85, 0.85, 0.92)
         glBegin(GL_QUADS)
         for sgn in (-1, 1):
-            glVertex3f(0.12 * sgn, 0.12, -0.5); glVertex3f(0.12 * sgn, -0.12, -0.5)
-            glVertex3f(0.12 * sgn, -0.12, 0.5); glVertex3f(0.12 * sgn, 0.12, 0.5)
+            glVertex3f(0.12 * sgn, 0.12, -0.5)
+            glVertex3f(0.12 * sgn, -0.12, -0.5)
+            glVertex3f(0.12 * sgn, -0.12, 0.5)
+            glVertex3f(0.12 * sgn, 0.12, 0.5)
         glEnd()
         glColor4f(1.0, 0.55, 0.1, 0.95)   # факел двигателя
         glPushMatrix()
